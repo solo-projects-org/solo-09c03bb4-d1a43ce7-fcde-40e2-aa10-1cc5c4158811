@@ -1,0 +1,150 @@
+{
+  "description": "Base batch split over shards with a fixed seed. The full-batch AUC must not change under this re-sharding; the within-shard AUC does.",
+  "seed": 2024,
+  "shard_count": 4,
+  "base_bins": [
+    {
+      "score": 1,
+      "positives": 2,
+      "negatives": 5
+    },
+    {
+      "score": 2,
+      "positives": 3,
+      "negatives": 4
+    },
+    {
+      "score": 3,
+      "positives": 6,
+      "negatives": 1
+    },
+    {
+      "score": 4,
+      "positives": 1,
+      "negatives": 3
+    },
+    {
+      "score": 5,
+      "positives": 4,
+      "negatives": 0
+    },
+    {
+      "score": 6,
+      "positives": 0,
+      "negatives": 2
+    }
+  ],
+  "expected_exact_auc": "293/480",
+  "expected_full_batch_auc": 0.6104166666666667,
+  "expected_pairs": 240,
+  "expected_within_shard_auc": 0.6454545454545455,
+  "expected_within_shard_exact_auc": "71/110",
+  "expected_within_shard_pairs": 55,
+  "shards": [
+    {
+      "shard_id": "shard-1",
+      "bins": [
+        {
+          "score": 1,
+          "positives": 0,
+          "negatives": 2
+        },
+        {
+          "score": 3,
+          "positives": 1,
+          "negatives": 1
+        },
+        {
+          "score": 4,
+          "positives": 0,
+          "negatives": 2
+        },
+        {
+          "score": 5,
+          "positives": 2,
+          "negatives": 0
+        }
+      ]
+    },
+    {
+      "shard_id": "shard-2",
+      "bins": [
+        {
+          "score": 1,
+          "positives": 2,
+          "negatives": 2
+        },
+        {
+          "score": 2,
+          "positives": 1,
+          "negatives": 1
+        },
+        {
+          "score": 4,
+          "positives": 1,
+          "negatives": 0
+        },
+        {
+          "score": 5,
+          "positives": 1,
+          "negatives": 0
+        }
+      ]
+    },
+    {
+      "shard_id": "shard-3",
+      "bins": [
+        {
+          "score": 1,
+          "positives": 0,
+          "negatives": 1
+        },
+        {
+          "score": 2,
+          "positives": 1,
+          "negatives": 2
+        },
+        {
+          "score": 3,
+          "positives": 2,
+          "negatives": 0
+        },
+        {
+          "score": 4,
+          "positives": 0,
+          "negatives": 1
+        },
+        {
+          "score": 6,
+          "positives": 0,
+          "negatives": 1
+        }
+      ]
+    },
+    {
+      "shard_id": "shard-4",
+      "bins": [
+        {
+          "score": 2,
+          "positives": 1,
+          "negatives": 1
+        },
+        {
+          "score": 3,
+          "positives": 3,
+          "negatives": 0
+        },
+        {
+          "score": 5,
+          "positives": 1,
+          "negatives": 0
+        },
+        {
+          "score": 6,
+          "positives": 0,
+          "negatives": 1
+        }
+      ]
+    }
+  ]
+}

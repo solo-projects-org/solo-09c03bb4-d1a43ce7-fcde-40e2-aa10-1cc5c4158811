@@ -1,0 +1,27 @@
+{
+  "description": "Hand-checkable case. Positives {1,2,3}, negatives {2,4}. Pair outcomes: 0, 0, 0.5, 0, 1, 0 => AUC = 1.5/6 = 0.25.",
+  "bins": [
+    {
+      "score": 1,
+      "positives": 1,
+      "negatives": 0
+    },
+    {
+      "score": 2,
+      "positives": 1,
+      "negatives": 1
+    },
+    {
+      "score": 3,
+      "positives": 1,
+      "negatives": 0
+    },
+    {
+      "score": 4,
+      "positives": 0,
+      "negatives": 1
+    }
+  ],
+  "expected_exact_auc": "1/4",
+  "expected_auc": 0.25
+}
