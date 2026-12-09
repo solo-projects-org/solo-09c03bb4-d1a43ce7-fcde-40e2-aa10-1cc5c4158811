@@ -16,19 +16,6 @@ from .models import (
 )
 from .store import EffectiveReport, ReportStore, ReportValidationError, Snapshot
 
-app = FastAPI(
-    title="AUC Audit API",
-    version="1.0.0",
-    description=(
-        "Audit ROC AUC over shard reports of integer-confidence-score counts. "
-        "Returns the full-batch AUC, the within-shard pair AUC, and the counts "
-        "of positive/negative pairs excluded from the within-shard AUC because "
-        "they span shards."
-    ),
-)
-
-store = ReportStore()
-
 
 def _pair_breakdown(stats: PairStats, scope: str) -> PairBreakdownOut:
     note = None
@@ -62,12 +49,23 @@ def _pair_breakdown(stats: PairStats, scope: str) -> PairBreakdownOut:
 
 
 def _report_out(report: EffectiveReport) -> EffectiveReportOut:
+    # Reports accepted by the current store carry their example counts;
+    # fall back to scanning the bins for reports that do not (legacy store).
+    positives = getattr(report, "positives", None)
+    if positives is None:
+        positives = sum(pos for _, pos, _ in report.bins)
+    negatives = getattr(report, "negatives", None)
+    if negatives is None:
+        negatives = sum(neg for _, _, neg in report.bins)
+    score_bins = getattr(report, "score_bins", None)
+    if score_bins is None:
+        score_bins = len(report.bins)
     return EffectiveReportOut(
         shard_id=report.shard_id,
         report_version=report.report_version,
-        positives=sum(pos for _, pos, _ in report.bins),
-        negatives=sum(neg for _, _, neg in report.bins),
-        score_bins=len(report.bins),
+        positives=positives,
+        negatives=negatives,
+        score_bins=score_bins,
         received_at=report.received_at,
     )
 
@@ -99,62 +97,85 @@ def _audit(snapshot: Snapshot) -> AuditOut:
     )
 
 
-@app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+def create_app(report_store: ReportStore) -> FastAPI:
+    """Build the API around one store instance.
 
+    The store only needs ``submit``/``snapshot``/``reset``; passing the
+    legacy full-recompute store (``app.legacy``) serves the old engine
+    through the exact same routes, which the benchmark uses to compare the
+    two versions on an identical workload.
+    """
 
-@app.post(
-    "/shards/{shard_id}/report",
-    response_model=ReportOut,
-    status_code=201,
-    responses={
-        409: {"model": RejectedOut, "description": "Rejected; previous report kept"},
-        422: {"description": "Malformed body (non-integer counts, unknown fields, ...)"},
-    },
-)
-def submit_report(
-    shard_id: str,
-    report: ReportIn,
-    revision_of: str | None = Query(
-        default=None,
+    app = FastAPI(
+        title="AUC Audit API",
+        version="1.0.0",
         description=(
-            "Pass the shard id to replace that shard's whole earlier report "
-            "(late annotation).  The old report stays effective if the new one "
-            "is rejected."
+            "Audit ROC AUC over shard reports of integer-confidence-score counts. "
+            "Returns the full-batch AUC, the within-shard pair AUC, and the counts "
+            "of positive/negative pairs excluded from the within-shard AUC because "
+            "they span shards."
         ),
-    ),
-) -> ReportOut:
-    try:
-        effective, snapshot = store.submit(shard_id, report, revision_of)
-    except ReportValidationError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=f"{exc} (previous report kept)",
-        ) from exc
-    return ReportOut(
-        shard_id=effective.shard_id,
-        report_version=effective.report_version,
-        # Captured atomically with the report by store.submit.
-        snapshot_version=snapshot.version,
-        received_at=effective.received_at,
     )
 
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
 
-@app.get(
-    "/audit",
-    response_model=AuditOut,
-    responses={409: {"model": RejectedOut, "description": "No report submitted yet"}},
-)
-def audit() -> AuditOut:
-    # One snapshot reference feeds every field of this response.
-    return _audit(store.snapshot())
+    @app.post(
+        "/shards/{shard_id}/report",
+        response_model=ReportOut,
+        status_code=201,
+        responses={
+            409: {"model": RejectedOut, "description": "Rejected; previous report kept"},
+            422: {"description": "Malformed body (non-integer counts, unknown fields, ...)"},
+        },
+    )
+    def submit_report(
+        shard_id: str,
+        report: ReportIn,
+        revision_of: str | None = Query(
+            default=None,
+            description=(
+                "Pass the shard id to replace that shard's whole earlier report "
+                "(late annotation).  The old report stays effective if the new one "
+                "is rejected."
+            ),
+        ),
+    ) -> ReportOut:
+        try:
+            effective, snapshot = report_store.submit(shard_id, report, revision_of)
+        except ReportValidationError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{exc} (previous report kept)",
+            ) from exc
+        return ReportOut(
+            shard_id=effective.shard_id,
+            report_version=effective.report_version,
+            # Captured atomically with the report by store.submit.
+            snapshot_version=snapshot.version,
+            received_at=effective.received_at,
+        )
+
+    @app.get(
+        "/audit",
+        response_model=AuditOut,
+        responses={409: {"model": RejectedOut, "description": "No report submitted yet"}},
+    )
+    def audit() -> AuditOut:
+        # One snapshot reference feeds every field of this response.
+        return _audit(report_store.snapshot())
+
+    @app.get("/reports", response_model=list[EffectiveReportOut])
+    def list_reports() -> list[EffectiveReportOut]:
+        snapshot = report_store.snapshot()
+        return [
+            _report_out(report)
+            for report in sorted(snapshot.reports.values(), key=lambda item: item.shard_id)
+        ]
+
+    return app
 
 
-@app.get("/reports", response_model=list[EffectiveReportOut])
-def list_reports() -> list[EffectiveReportOut]:
-    snapshot = store.snapshot()
-    return [
-        _report_out(report)
-        for report in sorted(snapshot.reports.values(), key=lambda item: item.shard_id)
-    ]
+store = ReportStore()
+app = create_app(store)

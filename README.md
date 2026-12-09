@@ -83,6 +83,18 @@ rejected, the old report stays effective.
   summary before atomically publishing a new snapshot, so at no point can an
   audit mix an old report version with new metrics. A test races audits
   against 200 revisions to prove this.
+* **Incremental summaries.** The summary is not recomputed from every shard
+  on each submission. Each shard's own pair statistics are computed once
+  when its report is accepted and the within-shard totals are adjusted by
+  exact integer subtraction/addition; the full-batch histogram lives in a
+  segment tree keyed by score (nodes carry exact sub-range positive/negative
+  counts, tie pairs and positive-higher pairs), so a whole-shard re-report
+  that corrects a handful of bins costs one O(log m) point update per
+  changed score. All arithmetic stays in Python integers, so published
+  values are bit-for-bit identical to a full recomputation — including when
+  bins are added/removed or pair counts exceed 64 bits (pinned by tests
+  against the `summarize_shards` oracle). Previously unseen scores trigger
+  a tree rebuild that is linear in the number of distinct scores.
 * **Persistence.** Reports live in process memory. One uvicorn worker is
   used on purpose: scaling to several workers would require an external
   store, which is out of scope here (see *Not done*).
@@ -106,10 +118,39 @@ python3 -m pip install -e '.[test]'
 python3 -m pytest -q
 ```
 
-25 tests: hand-checked AUCs, a brute-force pair enumerator, re-sharding
+33 tests: hand-checked AUCs, a brute-force pair enumerator, re-sharding
 invariance across several seeds and shard counts, sample fixtures, report
-rejection/revision behaviour, and snapshot consistency under concurrent
-revisions.
+rejection/revision behaviour, snapshot consistency under concurrent
+revisions, and incremental-vs-full-recompute equivalence (randomized
+revision histories, bin additions/removals, pair counts beyond 64 bits,
+concurrent revisions of different shards).
+
+## Benchmark: revise → audit latency
+
+`scripts/benchmark.py` times the QA loop — re-report one whole shard
+(late annotation), then `GET /audit` — against both engine versions on the
+same machine: the legacy full-recompute store (`app/legacy.py`, kept frozen
+for this comparison) and the current incremental store, each behind the
+same routes. The workload follows the acceptance criteria: 48 shards of
+4096 consecutive bins, adjacent shards overlapping 3072 bins, and every
+re-report correcting exactly 4 bin counts of one shard. The same report
+batch and revision plan is replayed against both engines, with warmup
+iterations before timing; the figure is the median from issuing the
+re-report POST to receiving the subsequent `/audit` response.
+
+```bash
+python3 scripts/benchmark.py                  # uvicorn on 127.0.0.1 (the served stack)
+python3 scripts/benchmark.py --mode in-process  # TestClient, no ports needed
+```
+
+(The benchmark needs the `test` extra installed — it times the service
+through `httpx`/TestClient.)
+
+On this machine the incremental engine's median is ~22 ms vs ~284 ms for
+the legacy engine (≈13× faster; the requirement is ≤ 1/6, i.e. 6×), and
+both engines return identical audit numbers for the identical workload.
+The script exits non-zero if the engines disagree or the required speedup
+is not met.
 
 ## Samples (`samples/`)
 
@@ -135,10 +176,11 @@ python3 -I scripts/make_samples.py
 ```
 app/metrics.py     exact pair counting (integer → one float division)
 app/sampling.py    deterministic re-sharding for samples/tests
-app/store.py       copy-on-write snapshots, whole-shard replacement
+app/store.py       copy-on-write snapshots + incremental pair statistics
+app/legacy.py      frozen pre-change store (benchmark comparison only)
 app/models.py      strict request/response schemas
-app/main.py        FastAPI endpoints
-scripts/           fixture generator, expected-value helper, demo
+app/main.py        FastAPI endpoints (create_app builds them around a store)
+scripts/           fixture generator, expected-value helper, demo, benchmark
 ```
 
 ## Not done
@@ -148,9 +190,10 @@ scripts/           fixture generator, expected-value helper, demo
 * No authentication or per-shard authorization.
 * Scores are unbounded Python ints (fine for the histogram math); there is
   no declared confidence-score range.
-* Audit cost is linear in the number of distinct scores per report and
-  re-computed on every submission; for very large batches a cached
-  incremental merge per shard would be worthwhile.
+* The segment tree is rebuilt when a report introduces previously unseen
+  scores; that path is linear in the number of distinct scores (only the
+  per-changed-bin updates are logarithmic). A dynamic balanced structure
+  would remove the rebuilds.
 * Docker Compose is provided but **Docker was unavailable in this
   environment**, so the image build and compose startup were not executed
   here; the same package was verified to install and import via
